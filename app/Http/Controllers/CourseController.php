@@ -5,10 +5,18 @@ namespace App\Http\Controllers;
 use App\Http\Requests\StoreCourseRequest;
 use App\Http\Requests\UpdateCourseRequest;
 use App\Models\Course;
+use App\Support\MediaStorage;
 use Illuminate\Http\Request;
 
 class CourseController extends Controller
 {
+    // field upload => folder penyimpanan
+    private const MEDIA = [
+        'cover' => 'courses/covers',
+        'icon'  => 'courses/icons',
+        'video' => 'courses/videos',
+    ];
+
     public function index(Request $request)
     {
         $search = trim((string) $request->query('q'));
@@ -30,8 +38,6 @@ class CourseController extends Controller
             ->paginate(10)
             ->withQueryString();
 
-        // Parameter 'partial' hanya penanda untuk Ajax; jangan ikut ke link pagination
-        // supaya link tetap membuka halaman penuh saat JavaScript mati.
         $courses->appends(['partial' => null]);
 
         if ($request->boolean('partial')) {
@@ -43,19 +49,25 @@ class CourseController extends Controller
 
     public function create()
     {
-        return view('courses.create');
+        $course = new Course(['fee' => 0, 'quota' => 20, 'status' => 'draft']);
+
+        return view('courses.create', compact('course'));
     }
 
     public function store(StoreCourseRequest $request)
     {
-        Course::create($request->validated());
+        $data = $this->withUploads($request, $request->safe()->except(array_keys(self::MEDIA)));
+
+        Course::create($data);
 
         return to_route('courses.index')
-            ->with('success', 'Kursus berhasil ditambahkan.');
+            ->with('success', 'Course berhasil ditambahkan.');
     }
 
     public function show(Course $course)
     {
+        $course->loadCount('enrollments');
+
         return view('courses.show', compact('course'));
     }
 
@@ -66,17 +78,40 @@ class CourseController extends Controller
 
     public function update(UpdateCourseRequest $request, Course $course)
     {
-        $course->update($request->validated());
+        $data = $this->withUploads($request, $request->safe()->except(array_keys(self::MEDIA)), $course);
+
+        $course->update($data);
 
         return to_route('courses.show', $course)
-            ->with('success', 'Kursus berhasil diperbarui.');
+            ->with('success', 'Course berhasil diperbarui.');
     }
 
+    // Hanya Admin (dibatasi di routes/web.php)
     public function destroy(Course $course)
     {
+        foreach (self::MEDIA as $field => $folder) {
+            MediaStorage::delete($folder, $course->{$field});
+        }
+
         $course->delete();
 
         return to_route('courses.index')
-            ->with('success', 'Kursus berhasil dihapus.');
+            ->with('success', 'Course berhasil dihapus.');
+    }
+
+    // Simpan file cover/icon/video yang diupload; file lama diganti
+    private function withUploads(Request $request, array $data, ?Course $course = null): array
+    {
+        foreach (self::MEDIA as $field => $folder) {
+            if ($request->hasFile($field)) {
+                $data[$field] = MediaStorage::store(
+                    $request->file($field),
+                    $folder,
+                    $course?->{$field}
+                );
+            }
+        }
+
+        return $data;
     }
 }
